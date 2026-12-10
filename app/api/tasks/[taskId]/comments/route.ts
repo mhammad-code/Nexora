@@ -1,0 +1,271 @@
+
+import { NextResponse } from "next/server";
+import { headers } from "next/headers";
+import { auth } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import {
+  getWorkspaceRole,
+  isProjectMember,
+  canAccessProject,
+} from "@/lib/permissions";
+
+type RouteContext = {
+  params: Promise<{ taskId: string }>;
+};
+
+// ============================================
+// GET: Retrieve comments for a task
+// ============================================
+
+export async function GET(
+  _request: Request,
+  { params }: RouteContext
+) {
+  try {
+    // 1. Authenticate user
+    const session = await auth.api.getSession({
+      headers: await headers(),
+    });
+
+    if (!session) {
+      return NextResponse.json(
+        { message: "Unauthorized." },
+        { status: 401 }
+      );
+    }
+
+    // 2. Get task ID from route parameters
+    const { taskId } = await params;
+
+    if (!taskId?.trim()) {
+      return NextResponse.json(
+        { message: "Task ID is required." },
+        { status: 400 }
+      );
+    }
+
+    // 3. Find active task and its project
+    const task = await prisma.task.findUnique({
+      where: { id: taskId },
+      select: {
+        id: true,
+        archivedAt: true,
+        project: {
+          select: {
+            id: true,
+            workspaceId: true,
+          },
+        },
+      },
+    });
+
+    if (!task || task.archivedAt !== null) {
+      return NextResponse.json(
+        { message: "Active task not found." },
+        { status: 404 }
+      );
+    }
+
+    // 4. Check project permissions
+    const role = await getWorkspaceRole(
+      session.user.id,
+      task.project.workspaceId
+    );
+
+    const isMember = await isProjectMember(
+      session.user.id,
+      task.project.id
+    );
+
+    if (!canAccessProject(role, isMember)) {
+      return NextResponse.json(
+        { message: "You are not allowed to view these comments." },
+        { status: 403 }
+      );
+    }
+
+    // 5. Retrieve comments
+    const comments = await prisma.comment.findMany({
+      where: {
+        taskId: task.id,
+      },
+      include: {
+        author: {
+          select: {
+            id: true,
+            name: true,
+            image: true,
+          },
+        },
+      },
+      orderBy: {
+        createdAt: "asc",
+      },
+    });
+
+    return NextResponse.json(
+      {
+        message: "Comments retrieved successfully.",
+        comments,
+      },
+      { status: 200 }
+    );
+  } catch (error) {
+    console.error("Comment retrieval error:", error);
+
+    return NextResponse.json(
+      { message: "Something went wrong while retrieving comments." },
+      { status: 500 }
+    );
+  }
+}
+
+// ============================================
+// POST: Create a comment on a task
+// ============================================
+
+export async function POST(
+  request: Request,
+  { params }: RouteContext
+) {
+  try {
+    // 1. Authenticate user
+    const session = await auth.api.getSession({
+      headers: await headers(),
+    });
+
+    if (!session) {
+      return NextResponse.json(
+        { message: "Unauthorized." },
+        { status: 401 }
+      );
+    }
+
+    // 2. Get task ID
+    const { taskId } = await params;
+
+    if (!taskId?.trim()) {
+      return NextResponse.json(
+        { message: "Task ID is required." },
+        { status: 400 }
+      );
+    }
+
+    // 3. Read request body
+    let body: Record<string, unknown>;
+
+    try {
+      const parsed = await request.json();
+
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        Array.isArray(parsed)
+      ) {
+        return NextResponse.json(
+          { message: "Invalid request body." },
+          { status: 400 }
+        );
+      }
+
+      body = parsed as Record<string, unknown>;
+    } catch {
+      return NextResponse.json(
+        { message: "Invalid JSON request body." },
+        { status: 400 }
+      );
+    }
+
+    // 4. Validate comment content
+    const { content } = body;
+
+    if (typeof content !== "string" || !content.trim()) {
+      return NextResponse.json(
+        { message: "Comment content is required." },
+        { status: 400 }
+      );
+    }
+
+    const normalizedContent = content.trim();
+
+    if (normalizedContent.length > 5000) {
+      return NextResponse.json(
+        { message: "Comment cannot exceed 5000 characters." },
+        { status: 400 }
+      );
+    }
+
+    // 5. Find active task and its project
+    const task = await prisma.task.findUnique({
+      where: { id: taskId },
+      select: {
+        id: true,
+        archivedAt: true,
+        project: {
+          select: {
+            id: true,
+            workspaceId: true,
+          },
+        },
+      },
+    });
+
+    if (!task || task.archivedAt !== null) {
+      return NextResponse.json(
+        { message: "Active task not found." },
+        { status: 404 }
+      );
+    }
+
+    // 6. Check project permissions
+    const role = await getWorkspaceRole(
+      session.user.id,
+      task.project.workspaceId
+    );
+
+    const isMember = await isProjectMember(
+      session.user.id,
+      task.project.id
+    );
+
+    if (!canAccessProject(role, isMember)) {
+      return NextResponse.json(
+        { message: "You are not allowed to comment on this task." },
+        { status: 403 }
+      );
+    }
+
+    // 7. Create comment
+    const comment = await prisma.comment.create({
+      data: {
+        content: normalizedContent,
+        taskId: task.id,
+        authorId: session.user.id,
+      },
+      include: {
+        author: {
+          select: {
+            id: true,
+            name: true,
+            image: true,
+          },
+        },
+      },
+    });
+
+    return NextResponse.json(
+      {
+        message: "Comment created successfully.",
+        comment,
+      },
+      { status: 201 }
+    );
+  } catch (error) {
+    console.error("Comment creation error:", error);
+
+    return NextResponse.json(
+      { message: "Something went wrong while creating the comment." },
+      { status: 500 }
+    );
+  }
+}
