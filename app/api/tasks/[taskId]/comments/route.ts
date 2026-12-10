@@ -103,10 +103,22 @@ export async function GET(
       },
     });
 
+    // 6. Add edit and delete permissions
+    const commentsWithPermissions = comments.map((comment) => {
+      const isAuthor = comment.authorId === session.user.id;
+      const isAdmin = role === "OWNER" || role === "ADMIN";
+
+      return {
+        ...comment,
+        canEdit: isAuthor || isAdmin,
+        canDelete: isAuthor || isAdmin,
+      };
+    });
+
     return NextResponse.json(
       {
         message: "Comments retrieved successfully.",
-        comments,
+        comments: commentsWithPermissions,
       },
       { status: 200 }
     );

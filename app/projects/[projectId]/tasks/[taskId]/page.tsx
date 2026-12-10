@@ -34,6 +34,8 @@ type Comment = {
     name: string;
     image: string | null;
   };
+  canEdit: boolean;
+  canDelete: boolean;
 };
 
 type Task = {
@@ -108,6 +110,16 @@ export default function TaskDetailPage({
   const [commentsLoading, setCommentsLoading] = useState(true);
   const [postingComment, setPostingComment] = useState(false);
   const [commentsError, setCommentsError] = useState("");
+
+  // Edit and delete comment state
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(
+    null
+  );
+  const [editingCommentText, setEditingCommentText] = useState("");
+  const [updatingComment, setUpdatingComment] = useState(false);
+  const [deletingCommentId, setDeletingCommentId] = useState<string | null>(
+    null
+  );
 
   // Load task
   useEffect(() => {
@@ -295,7 +307,13 @@ export default function TaskDetailPage({
         throw new Error("The server did not return the created comment.");
       }
 
-      setComments((current) => [...current, data.comment]);
+      const newComment: Comment = {
+        ...data.comment,
+        canEdit: true,
+        canDelete: true,
+      };
+
+      setComments((current) => [...current, newComment]);
       setCommentText("");
     } catch (err) {
       setCommentsError(
@@ -303,6 +321,132 @@ export default function TaskDetailPage({
       );
     } finally {
       setPostingComment(false);
+    }
+  }
+
+  // Start editing a comment
+  function handleEditComment(comment: Comment) {
+    if (!comment.canEdit) return;
+
+    setEditingCommentId(comment.id);
+    setEditingCommentText(comment.content);
+    setCommentsError("");
+  }
+
+  // Cancel comment editing
+  function cancelCommentEditing() {
+    if (updatingComment) return;
+
+    setEditingCommentId(null);
+    setEditingCommentText("");
+  }
+
+  // Update an existing comment
+  async function handleUpdateComment(
+    event: FormEvent<HTMLFormElement>
+  ) {
+    event.preventDefault();
+
+    if (
+      !task ||
+      !editingCommentId ||
+      !editingCommentText.trim() ||
+      updatingComment
+    ) {
+      return;
+    }
+
+    setUpdatingComment(true);
+    setCommentsError("");
+
+    try {
+      const response = await fetch(
+        `/api/tasks/${encodeURIComponent(task.id)}/comments/${encodeURIComponent(editingCommentId)}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            content: editingCommentText.trim(),
+          }),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || "Unable to update comment.");
+      }
+
+      if (!data.comment) {
+        throw new Error("The server did not return the updated comment.");
+      }
+
+      setComments((current) =>
+        current.map((comment) =>
+          comment.id === editingCommentId
+            ? {
+                ...data.comment,
+                canEdit: comment.canEdit,
+                canDelete: comment.canDelete,
+              }
+            : comment
+        )
+      );
+
+      setEditingCommentId(null);
+      setEditingCommentText("");
+    } catch (err) {
+      setCommentsError(
+        err instanceof Error ? err.message : "Unable to update comment."
+      );
+    } finally {
+      setUpdatingComment(false);
+    }
+  }
+
+  // Delete an existing comment
+  async function handleDeleteComment(commentId: string) {
+    if (!task || deletingCommentId) return;
+
+    const confirmed = window.confirm(
+      "Are you sure you want to delete this comment? This action cannot be undone."
+    );
+
+    if (!confirmed) return;
+
+    setDeletingCommentId(commentId);
+    setCommentsError("");
+
+    try {
+      const response = await fetch(
+        `/api/tasks/${encodeURIComponent(task.id)}/comments/${encodeURIComponent(commentId)}`,
+        {
+          method: "DELETE",
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || "Unable to delete comment.");
+      }
+
+      setComments((current) =>
+        current.filter((comment) => comment.id !== commentId)
+      );
+
+      if (editingCommentId === commentId) {
+        setEditingCommentId(null);
+        setEditingCommentText("");
+      }
+    } catch (err) {
+      setCommentsError(
+        err instanceof Error ? err.message : "Unable to delete comment."
+      );
+    } finally {
+      setDeletingCommentId(null);
     }
   }
 
@@ -681,21 +825,109 @@ export default function TaskDetailPage({
 
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-sm font-semibold text-slate-900">
-                          {comment.author.name}
-                        </p>
+                        <div>
+                          <p className="text-sm font-semibold text-slate-900">
+                            {comment.author.name}
+                          </p>
 
-                        <time
-                          dateTime={comment.createdAt}
-                          className="text-xs text-slate-400"
-                        >
-                          {new Date(comment.createdAt).toLocaleString()}
-                        </time>
+                          <time
+                            dateTime={comment.createdAt}
+                            className="mt-1 block text-xs text-slate-400"
+                          >
+                            {new Date(comment.createdAt).toLocaleString()}
+                            {comment.updatedAt !== comment.createdAt && (
+                              <span> · Edited</span>
+                            )}
+                          </time>
+                        </div>
+
+                        {/* Edit and Delete Buttons */}
+                        <div className="flex items-center gap-2">
+                          {comment.canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => handleEditComment(comment)}
+                              disabled={
+                                updatingComment ||
+                                deletingCommentId !== null
+                              }
+                              className="rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-600 transition hover:bg-blue-50 disabled:opacity-50"
+                            >
+                              Edit
+                            </button>
+                          )}
+
+                          {comment.canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteComment(comment.id)}
+                              disabled={
+                                deletingCommentId !== null ||
+                                updatingComment
+                              }
+                              className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50 disabled:opacity-50"
+                            >
+                              {deletingCommentId === comment.id
+                                ? "Deleting..."
+                                : "Delete"}
+                            </button>
+                          )}
+                        </div>
                       </div>
 
-                      <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-slate-600">
-                        {comment.content}
-                      </p>
+                      {/* Edit Comment Form */}
+                      {editingCommentId === comment.id ? (
+                        <form
+                          onSubmit={handleUpdateComment}
+                          className="mt-4 space-y-3"
+                        >
+                          <textarea
+                            value={editingCommentText}
+                            onChange={(event) =>
+                              setEditingCommentText(event.target.value)
+                            }
+                            rows={3}
+                            maxLength={5000}
+                            required
+                            aria-label="Edit comment"
+                            className="w-full resize-y rounded-xl border border-blue-200 bg-white p-3 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+                          />
+
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <p className="text-xs text-slate-400">
+                              {editingCommentText.length}/5000 characters
+                            </p>
+
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={cancelCommentEditing}
+                                disabled={updatingComment}
+                                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+                              >
+                                Cancel
+                              </button>
+
+                              <button
+                                type="submit"
+                                disabled={
+                                  !editingCommentText.trim() ||
+                                  updatingComment
+                                }
+                                className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {updatingComment
+                                  ? "Saving..."
+                                  : "Save Changes"}
+                              </button>
+                            </div>
+                          </div>
+                        </form>
+                      ) : (
+                        <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-slate-600">
+                          {comment.content}
+                        </p>
+                      )}
                     </div>
                   </article>
                 ))}
