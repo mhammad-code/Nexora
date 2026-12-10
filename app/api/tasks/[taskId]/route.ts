@@ -9,9 +9,15 @@ import {
   canAccessProject,
 } from "@/lib/permissions";
 import {
+  NotificationType,
   TaskPriority,
   TaskStatus,
 } from "@/lib/generated/prisma/enums";
+import {
+  buildTaskNotificationRecipients,
+  formatStatusLabel,
+  formatTaskLabel,
+} from "@/lib/notifications";
 
 type RouteContext = {
   params: Promise<{ taskId: string }>;
@@ -346,10 +352,12 @@ export async function PATCH(
       },
       select: {
         id: true,
+        key: true,
         title: true,
         status: true,
         priority: true,
         dueDate: true,
+        createdById: true,
         assigneeId: true,
         archivedAt: true,
         project: {
@@ -639,7 +647,69 @@ export async function PATCH(
       }
     }
 
-    // 12. Update task and activities atomically
+    // 12. Prepare notification records
+    const notifications: {
+      recipientId: string;
+      taskId: string;
+      type: NotificationType;
+      message: string;
+    }[] = [];
+
+    const effectiveTitle =
+      title !== undefined ? (title as string).trim() : existingTask.title;
+    const taskLabel = formatTaskLabel(existingTask.key, effectiveTitle);
+    const actorName = session.user.name || "A teammate";
+
+    if (
+      assigneeId !== undefined &&
+      normalizedAssigneeId &&
+      existingTask.assigneeId !== normalizedAssigneeId &&
+      normalizedAssigneeId !== session.user.id
+    ) {
+      const assignRecipients = await buildTaskNotificationRecipients({
+        actorId: session.user.id,
+        candidateIds: [normalizedAssigneeId],
+        projectId: existingTask.project.id,
+        workspaceId: existingTask.project.workspaceId,
+      });
+
+      for (const recipientId of assignRecipients) {
+        notifications.push({
+          recipientId,
+          taskId,
+          type: NotificationType.TASK_ASSIGNED,
+          message: `${actorName} assigned you to ${taskLabel}.`,
+        });
+      }
+    }
+
+    if (status !== undefined && existingTask.status !== status) {
+      const effectiveAssigneeId =
+        assigneeId !== undefined
+          ? normalizedAssigneeId
+          : existingTask.assigneeId;
+
+      const statusRecipients = await buildTaskNotificationRecipients({
+        actorId: session.user.id,
+        candidateIds: [existingTask.createdById, effectiveAssigneeId],
+        projectId: existingTask.project.id,
+        workspaceId: existingTask.project.workspaceId,
+      });
+
+      const oldStatusLabel = formatStatusLabel(existingTask.status);
+      const newStatusLabel = formatStatusLabel(status as string);
+
+      for (const recipientId of statusRecipients) {
+        notifications.push({
+          recipientId,
+          taskId,
+          type: NotificationType.TASK_STATUS_CHANGED,
+          message: `${actorName} changed ${taskLabel} status from ${oldStatusLabel} to ${newStatusLabel}.`,
+        });
+      }
+    }
+
+    // 13. Update task, activities, and notifications atomically
     const updatedTask = await prisma.$transaction(
       async (tx) => {
         const updated = await tx.task.update({
@@ -655,11 +725,17 @@ export async function PATCH(
           });
         }
 
+        if (notifications.length > 0) {
+          await tx.notification.createMany({
+            data: notifications,
+          });
+        }
+
         return updated;
       }
     );
 
-    // 13. Return updated task
+    // 14. Return updated task
     return NextResponse.json(
       {
         message: "Task updated successfully.",

@@ -27,10 +27,11 @@ model User {
   image                String?
   sessions             Session[]
   accounts             Account[]
+  authoredComments     Comment[]         @relation("CommentAuthor")
+  taskActivities       TaskActivity[]    @relation("TaskActivityActor")
+  notifications        Notification[]    @relation("NotificationRecipient")
 
   @@map("user")
-  authoredComments Comment[] @relation("CommentAuthor")
-  taskActivities TaskActivity[] @relation("TaskActivityActor")
 }
 
 enum WorkspaceRole {
@@ -76,7 +77,6 @@ model WorkspaceMember {
   @@unique([userId, workspaceId])
 }
 
-
 model Project {
   id             String        @id @default(cuid())
   name           String
@@ -102,7 +102,6 @@ model Project {
   @@unique([workspaceId, key])
 }
 
-
 model ProjectMember {
   id        String   @id @default(cuid())
   userId    String
@@ -114,7 +113,6 @@ model ProjectMember {
 
   @@unique([userId, projectId])
 }
-
 
 model Task {
   id          String       @id @default(cuid())
@@ -137,18 +135,18 @@ model Task {
   createdBy User    @relation("TaskCreator", fields: [createdById], references: [id], onDelete: Restrict)
   assignee  User?   @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
 
-  parent   Task?  @relation("TaskSubtasks", fields: [parentId], references: [id], onDelete: SetNull)
-  subtasks Task[] @relation("TaskSubtasks")
+  parent        Task?          @relation("TaskSubtasks", fields: [parentId], references: [id], onDelete: SetNull)
+  subtasks      Task[]         @relation("TaskSubtasks")
+  archivedAt    DateTime?
+  comments      Comment[]
+  activities    TaskActivity[]
+  notifications Notification[]
 
   @@unique([projectId, key])
   @@index([projectId])
   @@index([assigneeId])
   @@index([parentId])
-  archivedAt DateTime?
-
   @@index([archivedAt])
-  comments Comment[]
-  activities TaskActivity[]
 }
 
 model Session {
@@ -206,6 +204,7 @@ enum ProjectStatus {
   COMPLETED
   ARCHIVED
 }
+
 model Comment {
   id        String   @id @default(cuid())
   content   String
@@ -237,4 +236,26 @@ model TaskActivity {
   @@index([taskId])
   @@index([actorId])
   @@index([createdAt])
+}
+
+enum NotificationType {
+  TASK_ASSIGNED
+  TASK_STATUS_CHANGED
+  TASK_COMMENT_ADDED
+}
+
+model Notification {
+  id          String           @id @default(cuid())
+  recipientId String
+  taskId      String
+  type        NotificationType
+  message     String
+  isRead      Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+
+  recipient User @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  task      Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([recipientId, isRead])
+  @@index([taskId])
 }

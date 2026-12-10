@@ -8,6 +8,11 @@ import {
   isProjectMember,
   canAccessProject,
 } from "@/lib/permissions";
+import { NotificationType } from "@/lib/generated/prisma/enums";
+import {
+  buildTaskNotificationRecipients,
+  formatTaskLabel,
+} from "@/lib/notifications";
 
 type RouteContext = {
   params: Promise<{ taskId: string }>;
@@ -212,6 +217,10 @@ export async function POST(
       where: { id: taskId },
       select: {
         id: true,
+        key: true,
+        title: true,
+        createdById: true,
+        assigneeId: true,
         archivedAt: true,
         project: {
           select: {
@@ -247,22 +256,48 @@ export async function POST(
       );
     }
 
-    // 7. Create comment
-    const comment = await prisma.comment.create({
-      data: {
-        content: normalizedContent,
-        taskId: task.id,
-        authorId: session.user.id,
-      },
-      include: {
-        author: {
-          select: {
-            id: true,
-            name: true,
-            image: true,
+    // 7. Determine notification recipients (task creator + assignee, excluding actor)
+    const recipients = await buildTaskNotificationRecipients({
+      actorId: session.user.id,
+      candidateIds: [task.createdById, task.assigneeId],
+      projectId: task.project.id,
+      workspaceId: task.project.workspaceId,
+    });
+
+    const actorName = session.user.name || "A teammate";
+    const taskLabel = formatTaskLabel(task.key, task.title);
+
+    // 8. Create comment and notifications atomically
+    const comment = await prisma.$transaction(async (tx) => {
+      const createdComment = await tx.comment.create({
+        data: {
+          content: normalizedContent,
+          taskId: task.id,
+          authorId: session.user.id,
+        },
+        include: {
+          author: {
+            select: {
+              id: true,
+              name: true,
+              image: true,
+            },
           },
         },
-      },
+      });
+
+      if (recipients.length > 0) {
+        await tx.notification.createMany({
+          data: recipients.map((recipientId) => ({
+            recipientId,
+            taskId: task.id,
+            type: NotificationType.TASK_COMMENT_ADDED,
+            message: `${actorName} commented on ${taskLabel}.`,
+          })),
+        });
+      }
+
+      return createdComment;
     });
 
     return NextResponse.json(

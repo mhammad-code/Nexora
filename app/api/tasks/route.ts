@@ -9,9 +9,14 @@ import {
   canAccessProject,
 } from "@/lib/permissions";
 import {
+  NotificationType,
   TaskPriority,
   TaskStatus,
 } from "@/lib/generated/prisma/enums";
+import {
+  buildTaskNotificationRecipients,
+  formatTaskLabel,
+} from "@/lib/notifications";
 
 // ============================================
 // GET: Retrieve filtered and paginated tasks
@@ -613,7 +618,17 @@ export async function POST(request: Request) {
       }
     }
 
-    // 8. Generate task key and create task atomically
+    // 8. Resolve authorized notification recipients for task assignment
+    const assignRecipients = normalizedAssigneeId
+      ? await buildTaskNotificationRecipients({
+          actorId: session.user.id,
+          candidateIds: [normalizedAssigneeId],
+          projectId: project.id,
+          workspaceId: project.workspaceId,
+        })
+      : [];
+
+    // 9. Generate task key and create task atomically
     const task = await prisma.$transaction(async (tx) => {
       // Atomically increment the project's task counter
       const updatedProject = await tx.project.update({
@@ -638,7 +653,7 @@ export async function POST(request: Request) {
       const generatedKey = `${updatedProject.key}-${taskNumber}`;
 
       // Create task or subtask
-      return tx.task.create({
+      const createdTask = await tx.task.create({
         data: {
           key: generatedKey,
           title: (title as string).trim(),
@@ -657,6 +672,20 @@ export async function POST(request: Request) {
           parentId: normalizedParentId,
         },
       });
+
+      if (assignRecipients.length > 0) {
+        const actorName = session.user.name || "A teammate";
+        await tx.notification.createMany({
+          data: assignRecipients.map((recipientId) => ({
+            recipientId,
+            taskId: createdTask.id,
+            type: NotificationType.TASK_ASSIGNED,
+            message: `${actorName} assigned you to ${formatTaskLabel(createdTask.key, createdTask.title)}.`,
+          })),
+        });
+      }
+
+      return createdTask;
     });
 
     // 9. Return created task
