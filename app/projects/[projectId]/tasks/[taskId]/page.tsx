@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
@@ -35,6 +36,19 @@ type Comment = {
   };
   canEdit: boolean;
   canDelete: boolean;
+};
+
+type Activity = {
+  id: string;
+  field: string;
+  oldValue: string | null;
+  newValue: string | null;
+  createdAt: string;
+  actor: {
+    id: string;
+    name: string;
+    image: string | null;
+  };
 };
 
 type ProjectMember = {
@@ -92,6 +106,50 @@ const priorities = [
   },
 ];
 
+function formatActivityField(field: string) {
+  const labels: Record<string, string> = {
+    title: "task title",
+    status: "status",
+    priority: "priority",
+    assigneeId: "assignee",
+    dueDate: "due date",
+  };
+
+  return labels[field] || field;
+}
+
+function formatActivityValue(
+  field: string,
+  value: string | null,
+  members: ProjectMember[]
+) {
+  if (value === null || value === "") {
+    return "None";
+  }
+
+  if (field === "status") {
+    return value.replaceAll("_", " ");
+  }
+
+  if (field === "assigneeId") {
+    const member = members.find(
+      (item) => item.user.id === value
+    );
+
+    return member?.user.name || "Assigned user";
+  }
+
+  if (field === "dueDate") {
+    const date = new Date(value);
+
+    return Number.isNaN(date.getTime())
+      ? value
+      : date.toLocaleDateString();
+  }
+
+  return value;
+}
+
 export default function TaskDetailPage({
   params,
 }: {
@@ -134,6 +192,11 @@ export default function TaskDetailPage({
   const [deletingCommentId, setDeletingCommentId] = useState<string | null>(
     null
   );
+
+  // Activity timeline state
+  const [activities, setActivities] = useState<Activity[]>([]);
+  const [activitiesLoading, setActivitiesLoading] = useState(true);
+  const [activitiesError, setActivitiesError] = useState("");
 
   // Load task
   useEffect(() => {
@@ -241,7 +304,7 @@ export default function TaskDetailPage({
 
       try {
         const response = await fetch(
-          `/api/tasks/${encodeURIComponent(currentTaskId!)}/comments`
+          `/api/tasks/${encodeURIComponent(currentTaskId)}/comments`
         );
 
         const data = await response.json();
@@ -269,6 +332,55 @@ export default function TaskDetailPage({
     }
 
     loadComments();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [task?.id]);
+
+  // Load task activity history
+  useEffect(() => {
+    const currentTaskId = task?.id;
+    if (!currentTaskId) return;
+
+    let cancelled = false;
+
+    async function loadActivities() {
+      setActivitiesLoading(true);
+      setActivitiesError("");
+
+      try {
+        const response = await fetch(
+          `/api/tasks/${encodeURIComponent(currentTaskId)}/activities`
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(
+            data.message || "Unable to load activity history."
+          );
+        }
+
+        if (!cancelled) {
+          setActivities(data.activities ?? []);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setActivitiesError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load activity history."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setActivitiesLoading(false);
+        }
+      }
+    }
+
+    loadActivities();
 
     return () => {
       cancelled = true;
@@ -354,6 +466,17 @@ export default function TaskDetailPage({
             }
           : current
       );
+
+      // Refresh activity history after a successful task update
+      const activityResponse = await fetch(
+        `/api/tasks/${encodeURIComponent(taskId)}/activities`
+      );
+
+      const activityData = await activityResponse.json();
+
+      if (activityResponse.ok) {
+        setActivities(activityData.activities ?? []);
+      }
 
       setIsEditing(false);
       setSuccess("Your task has been updated successfully.");
@@ -684,7 +807,7 @@ export default function TaskDetailPage({
                   Status
                 </p>
                 <p className="mt-2 inline-flex rounded-full bg-blue-50 px-3 py-1.5 text-sm font-semibold text-blue-700">
-                  {task.status.replace("_", " ")}
+                  {task.status.replaceAll("_", " ")}
                 </p>
               </div>
 
@@ -762,7 +885,7 @@ export default function TaskDetailPage({
               </p>
 
               <p className="mt-2 text-xs text-slate-500">
-                {task.parent.status.replace("_", " ")} ·{" "}
+                {task.parent.status.replaceAll("_", " ")} ·{" "}
                 {task.parent.priority}
               </p>
             </Link>
@@ -820,7 +943,7 @@ export default function TaskDetailPage({
 
                     <div className="text-right">
                       <p className="text-xs font-semibold text-slate-600">
-                        {subtask.status.replace("_", " ")}
+                        {subtask.status.replaceAll("_", " ")}
                       </p>
 
                       <p className="mt-1 text-xs text-slate-500">
@@ -836,6 +959,104 @@ export default function TaskDetailPage({
               No subtasks have been created yet.
             </p>
           )}
+        </section>
+
+        {/* Activity Timeline */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="font-semibold text-slate-900">
+                Activity Timeline
+              </h2>
+              <p className="mt-1 text-sm text-slate-500">
+                Track changes made to this task.
+              </p>
+            </div>
+
+            <span className="rounded-full bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-700">
+              {activities.length}
+            </span>
+          </div>
+
+          {activitiesError && (
+            <div className="mt-5 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+              {activitiesError}
+            </div>
+          )}
+
+          <div className="mt-6 border-t border-slate-100 pt-5">
+            {activitiesLoading ? (
+              <p className="py-5 text-center text-sm text-slate-500">
+                Loading activity history...
+              </p>
+            ) : activities.length > 0 ? (
+              <div className="relative space-y-5">
+                {activities.map((activity) => (
+                  <article
+                    key={activity.id}
+                    className="relative flex gap-3"
+                  >
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-sm font-bold text-indigo-700">
+                      {activity.actor.name?.charAt(0).toUpperCase() || "U"}
+                    </div>
+
+                    <div className="min-w-0 flex-1 rounded-xl bg-slate-50 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-sm font-semibold text-slate-900">
+                          {activity.actor.name}
+                        </p>
+
+                        <time
+                          dateTime={activity.createdAt}
+                          className="text-xs text-slate-400"
+                        >
+                          {new Date(activity.createdAt).toLocaleString()}
+                        </time>
+                      </div>
+
+                      <p className="mt-2 text-sm text-slate-600">
+                        Changed the{" "}
+                        <span className="font-semibold text-slate-800">
+                          {formatActivityField(activity.field)}
+                        </span>
+                      </p>
+
+                      <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+                        <span className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-slate-600">
+                          {formatActivityValue(
+                            activity.field,
+                            activity.oldValue,
+                            members
+                          )}
+                        </span>
+
+                        <span className="font-semibold text-slate-400">
+                          →
+                        </span>
+
+                        <span className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 font-medium text-blue-700">
+                          {formatActivityValue(
+                            activity.field,
+                            activity.newValue,
+                            members
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-xl bg-slate-50 p-6 text-center">
+                <p className="font-medium text-slate-700">
+                  No activity yet
+                </p>
+                <p className="mt-1 text-sm text-slate-500">
+                  Changes made to this task will appear here.
+                </p>
+              </div>
+            )}
+          </div>
         </section>
 
         {/* Comments */}
@@ -931,7 +1152,6 @@ export default function TaskDetailPage({
                           </time>
                         </div>
 
-                        {/* Edit and Delete Buttons */}
                         <div className="flex items-center gap-2">
                           {comment.canEdit && (
                             <button
@@ -965,7 +1185,6 @@ export default function TaskDetailPage({
                         </div>
                       </div>
 
-                      {/* Edit Comment Form */}
                       {editingCommentId === comment.id ? (
                         <form
                           onSubmit={handleUpdateComment}
@@ -1072,7 +1291,6 @@ export default function TaskDetailPage({
 
             <form onSubmit={handleSave}>
               <div className="space-y-6 px-6 py-6">
-                {/* Task Status */}
                 <div>
                   <label className="mb-2 block text-sm font-semibold text-slate-700">
                     Task Status
@@ -1085,13 +1303,12 @@ export default function TaskDetailPage({
                   >
                     {statuses.map((item) => (
                       <option key={item} value={item}>
-                        {item.replace("_", " ")}
+                        {item.replaceAll("_", " ")}
                       </option>
                     ))}
                   </select>
                 </div>
 
-                {/* Task Priority */}
                 <div>
                   <label className="mb-3 block text-sm font-semibold text-slate-700">
                     Task Priority
@@ -1120,7 +1337,6 @@ export default function TaskDetailPage({
                   </div>
                 </div>
 
-                {/* Task Assignee */}
                 <div>
                   <label
                     htmlFor="task-assignee"
@@ -1164,7 +1380,6 @@ export default function TaskDetailPage({
                   </p>
                 </div>
 
-                {/* Task Due Date */}
                 <div>
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <label
