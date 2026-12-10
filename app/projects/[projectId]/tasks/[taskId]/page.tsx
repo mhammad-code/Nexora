@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
@@ -38,6 +37,14 @@ type Comment = {
   canDelete: boolean;
 };
 
+type ProjectMember = {
+  user: {
+    id: string;
+    name: string;
+    email: string;
+  };
+};
+
 type Task = {
   id: string;
   key: string | null;
@@ -46,7 +53,9 @@ type Task = {
   status: string;
   priority: string;
   dueDate: string | null;
+  assigneeId: string | null;
   assignee: {
+    id: string;
     name: string;
     email: string;
   } | null;
@@ -97,6 +106,11 @@ export default function TaskDetailPage({
   const [isEditing, setIsEditing] = useState(false);
   const [status, setStatus] = useState("");
   const [priority, setPriority] = useState("");
+  const [assigneeId, setAssigneeId] = useState("");
+  const [dueDate, setDueDate] = useState("");
+  const [members, setMembers] = useState<ProjectMember[]>([]);
+  const [membersLoading, setMembersLoading] = useState(true);
+  const [membersError, setMembersError] = useState("");
   const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState("");
 
@@ -166,9 +180,58 @@ export default function TaskDetailPage({
     };
   }, [params]);
 
+  // Load project members for the assignee dropdown
+  useEffect(() => {
+    if (!projectId) return;
+
+    let cancelled = false;
+
+    async function loadMembers() {
+      setMembersLoading(true);
+      setMembersError("");
+
+      try {
+        const response = await fetch(
+          `/api/projects/${encodeURIComponent(projectId)}/members`
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(
+            data.message || "Unable to load project members."
+          );
+        }
+
+        if (!cancelled) {
+          setMembers(data.members ?? []);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setMembersError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load project members."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setMembersLoading(false);
+        }
+      }
+    }
+
+    loadMembers();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId]);
+
   // Load comments when task is available
   useEffect(() => {
-    if (!task?.id) return;
+    const currentTaskId = task?.id;
+    if (!currentTaskId) return;
 
     let cancelled = false;
 
@@ -178,7 +241,7 @@ export default function TaskDetailPage({
 
       try {
         const response = await fetch(
-          `/api/tasks/${encodeURIComponent(task!.id)}/comments`
+          `/api/tasks/${encodeURIComponent(currentTaskId!)}/comments`
         );
 
         const data = await response.json();
@@ -217,6 +280,8 @@ export default function TaskDetailPage({
 
     setStatus(task.status);
     setPriority(task.priority);
+    setAssigneeId(task.assigneeId ?? "");
+    setDueDate(task.dueDate ? task.dueDate.slice(0, 10) : "");
     setError("");
     setSuccess("");
     setIsEditing(true);
@@ -233,7 +298,7 @@ export default function TaskDetailPage({
   async function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (!task) return;
+    if (!task || saving) return;
 
     setSaving(true);
     setError("");
@@ -242,6 +307,10 @@ export default function TaskDetailPage({
     try {
       const { taskId } = await params;
 
+      const initialDueDate = task.dueDate ? task.dueDate.slice(0, 10) : "";
+      const dueDatePayload =
+        dueDate === initialDueDate ? task.dueDate : dueDate || null;
+
       const response = await fetch(
         `/api/tasks/${encodeURIComponent(taskId)}`,
         {
@@ -249,7 +318,12 @@ export default function TaskDetailPage({
           headers: {
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ status, priority }),
+          body: JSON.stringify({
+            status,
+            priority,
+            assigneeId: assigneeId || null,
+            dueDate: dueDatePayload,
+          }),
         }
       );
 
@@ -259,8 +333,26 @@ export default function TaskDetailPage({
         throw new Error(data.message || "Unable to update task.");
       }
 
+      const selectedMember = members.find(
+        (member) => member.user.id === assigneeId
+      );
+
       setTask((current) =>
-        current ? { ...current, status, priority } : current
+        current
+          ? {
+              ...current,
+              status,
+              priority,
+              dueDate:
+                data.task && "dueDate" in data.task
+                  ? (data.task.dueDate ?? null)
+                  : dueDatePayload,
+              assigneeId: assigneeId || null,
+              assignee: selectedMember
+                ? selectedMember.user
+                : null,
+            }
+          : current
       );
 
       setIsEditing(false);
@@ -505,7 +597,6 @@ export default function TaskDetailPage({
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-8 sm:px-8">
       <div className="mx-auto max-w-5xl space-y-6">
-
         {/* Page Header */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -671,7 +762,8 @@ export default function TaskDetailPage({
               </p>
 
               <p className="mt-2 text-xs text-slate-500">
-                {task.parent.status.replace("_", " ")} · {task.parent.priority}
+                {task.parent.status.replace("_", " ")} ·{" "}
+                {task.parent.priority}
               </p>
             </Link>
           ) : (
@@ -818,9 +910,7 @@ export default function TaskDetailPage({
                     className="flex gap-3 rounded-xl bg-slate-50 p-4"
                   >
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-bold text-blue-700">
-                      {comment.author.name
-                        ?.charAt(0)
-                        .toUpperCase() || "U"}
+                      {comment.author.name?.charAt(0).toUpperCase() || "U"}
                     </div>
 
                     <div className="min-w-0 flex-1">
@@ -964,7 +1054,7 @@ export default function TaskDetailPage({
                     Edit Task
                   </h2>
                   <p className="mt-1 text-sm text-slate-500">
-                    Update the status and priority of this task.
+                    Update the status, priority, assignee, and due date of this task.
                   </p>
                 </div>
 
@@ -982,6 +1072,7 @@ export default function TaskDetailPage({
 
             <form onSubmit={handleSave}>
               <div className="space-y-6 px-6 py-6">
+                {/* Task Status */}
                 <div>
                   <label className="mb-2 block text-sm font-semibold text-slate-700">
                     Task Status
@@ -1000,6 +1091,7 @@ export default function TaskDetailPage({
                   </select>
                 </div>
 
+                {/* Task Priority */}
                 <div>
                   <label className="mb-3 block text-sm font-semibold text-slate-700">
                     Task Priority
@@ -1028,6 +1120,86 @@ export default function TaskDetailPage({
                   </div>
                 </div>
 
+                {/* Task Assignee */}
+                <div>
+                  <label
+                    htmlFor="task-assignee"
+                    className="mb-2 block text-sm font-semibold text-slate-700"
+                  >
+                    Assign To
+                  </label>
+
+                  {membersLoading ? (
+                    <p className="text-sm text-slate-500">
+                      Loading project members...
+                    </p>
+                  ) : membersError ? (
+                    <p className="text-sm text-red-600">
+                      {membersError}
+                    </p>
+                  ) : (
+                    <select
+                      id="task-assignee"
+                      value={assigneeId}
+                      onChange={(event) =>
+                        setAssigneeId(event.target.value)
+                      }
+                      className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+                    >
+                      <option value="">Unassigned</option>
+
+                      {members.map((member) => (
+                        <option
+                          key={member.user.id}
+                          value={member.user.id}
+                        >
+                          {member.user.name} ({member.user.email})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <p className="mt-2 text-xs text-slate-400">
+                    Only members of this project can be assigned.
+                  </p>
+                </div>
+
+                {/* Task Due Date */}
+                <div>
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="task-due-date"
+                      className="block text-sm font-semibold text-slate-700"
+                    >
+                      Due Date
+                    </label>
+
+                    {dueDate && (
+                      <button
+                        type="button"
+                        onClick={() => setDueDate("")}
+                        disabled={saving}
+                        className="text-xs font-semibold text-slate-500 transition hover:text-red-600 disabled:opacity-50"
+                      >
+                        Clear date
+                      </button>
+                    )}
+                  </div>
+
+                  <input
+                    id="task-due-date"
+                    type="date"
+                    value={dueDate}
+                    onChange={(event) => setDueDate(event.target.value)}
+                    disabled={saving}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100 disabled:opacity-50"
+                  />
+
+                  <p className="mt-2 text-xs text-slate-400">
+                    Leave empty or clear to remove the due date.
+                  </p>
+                </div>
+
                 {error && (
                   <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
                     {error}
@@ -1047,7 +1219,7 @@ export default function TaskDetailPage({
 
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || membersLoading || !!membersError}
                   className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {saving ? "Saving..." : "Save Changes"}
@@ -1081,7 +1253,7 @@ export default function TaskDetailPage({
             <p className="mt-2 text-sm leading-6 text-slate-600">
               Are you sure you want to archive{" "}
               <strong>{task.title}</strong>? It will disappear from the
-              active task board, but its data will remain محفوظ in the
+              active task board, but its data will remain preserved in the
               database.
             </p>
 
