@@ -24,6 +24,18 @@ type Subtask = RelatedTask & {
   } | null;
 };
 
+type Comment = {
+  id: string;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+  author: {
+    id: string;
+    name: string;
+    image: string | null;
+  };
+};
+
 type Task = {
   id: string;
   key: string | null;
@@ -90,6 +102,14 @@ export default function TaskDetailPage({
     useState(false);
   const [archiving, setArchiving] = useState(false);
 
+  // Comments state
+  const [comments, setComments] = useState<Comment[]>([]);
+  const [commentText, setCommentText] = useState("");
+  const [commentsLoading, setCommentsLoading] = useState(true);
+  const [postingComment, setPostingComment] = useState(false);
+  const [commentsError, setCommentsError] = useState("");
+
+  // Load task
   useEffect(() => {
     let cancelled = false;
 
@@ -134,6 +154,52 @@ export default function TaskDetailPage({
     };
   }, [params]);
 
+  // Load comments when task is available
+  useEffect(() => {
+    if (!task?.id) return;
+
+    let cancelled = false;
+
+    async function loadComments() {
+      setCommentsLoading(true);
+      setCommentsError("");
+
+      try {
+        const response = await fetch(
+          `/api/tasks/${encodeURIComponent(task!.id)}/comments`
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(data.message || "Unable to load comments.");
+        }
+
+        if (!cancelled) {
+          setComments(data.comments ?? []);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setCommentsError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load comments."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setCommentsLoading(false);
+        }
+      }
+    }
+
+    loadComments();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [task?.id]);
+
   function startEditing() {
     if (!task) return;
 
@@ -151,6 +217,7 @@ export default function TaskDetailPage({
     setError("");
   }
 
+  // Update task
   async function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
@@ -195,6 +262,51 @@ export default function TaskDetailPage({
     }
   }
 
+  // Post a new comment
+  async function handlePostComment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (!task || !commentText.trim() || postingComment) return;
+
+    setPostingComment(true);
+    setCommentsError("");
+
+    try {
+      const response = await fetch(
+        `/api/tasks/${encodeURIComponent(task.id)}/comments`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            content: commentText.trim(),
+          }),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || "Unable to post comment.");
+      }
+
+      if (!data.comment) {
+        throw new Error("The server did not return the created comment.");
+      }
+
+      setComments((current) => [...current, data.comment]);
+      setCommentText("");
+    } catch (err) {
+      setCommentsError(
+        err instanceof Error ? err.message : "Unable to post comment."
+      );
+    } finally {
+      setPostingComment(false);
+    }
+  }
+
+  // Archive task
   async function handleArchive() {
     if (!task || archiving) return;
 
@@ -217,7 +329,6 @@ export default function TaskDetailPage({
         throw new Error(data.message || "Unable to archive task.");
       }
 
-      // Redirect to the Kanban task list, not the Add Task page.
       router.push(
         `/projects/${encodeURIComponent(projectId)}/tasks/list`
       );
@@ -250,6 +361,7 @@ export default function TaskDetailPage({
   return (
     <main className="min-h-screen bg-slate-50 px-4 py-8 sm:px-8">
       <div className="mx-auto max-w-5xl space-y-6">
+
         {/* Page Header */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -488,6 +600,117 @@ export default function TaskDetailPage({
               No subtasks have been created yet.
             </p>
           )}
+        </section>
+
+        {/* Comments */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="font-semibold text-slate-900">
+                Comments
+              </h2>
+              <p className="mt-1 text-sm text-slate-500">
+                Discuss updates and share information about this task.
+              </p>
+            </div>
+
+            <span className="rounded-full bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-700">
+              {comments.length}
+            </span>
+          </div>
+
+          {/* Comment Form */}
+          <form onSubmit={handlePostComment} className="mt-6">
+            <label
+              htmlFor="comment"
+              className="mb-2 block text-sm font-semibold text-slate-700"
+            >
+              Write a comment
+            </label>
+
+            <textarea
+              id="comment"
+              value={commentText}
+              onChange={(event) => setCommentText(event.target.value)}
+              placeholder="Share your thoughts about this task..."
+              rows={4}
+              maxLength={5000}
+              className="w-full resize-y rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+            />
+
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-slate-400">
+                {commentText.length}/5000 characters
+              </p>
+
+              <button
+                type="submit"
+                disabled={!commentText.trim() || postingComment}
+                className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {postingComment ? "Posting..." : "Post Comment"}
+              </button>
+            </div>
+          </form>
+
+          {/* Comment Error */}
+          {commentsError && (
+            <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+              {commentsError}
+            </div>
+          )}
+
+          {/* Comments List */}
+          <div className="mt-6 border-t border-slate-100 pt-5">
+            {commentsLoading ? (
+              <p className="py-5 text-center text-sm text-slate-500">
+                Loading comments...
+              </p>
+            ) : comments.length > 0 ? (
+              <div className="space-y-5">
+                {comments.map((comment) => (
+                  <article
+                    key={comment.id}
+                    className="flex gap-3 rounded-xl bg-slate-50 p-4"
+                  >
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-100 text-sm font-bold text-blue-700">
+                      {comment.author.name
+                        ?.charAt(0)
+                        .toUpperCase() || "U"}
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-sm font-semibold text-slate-900">
+                          {comment.author.name}
+                        </p>
+
+                        <time
+                          dateTime={comment.createdAt}
+                          className="text-xs text-slate-400"
+                        >
+                          {new Date(comment.createdAt).toLocaleString()}
+                        </time>
+                      </div>
+
+                      <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-slate-600">
+                        {comment.content}
+                      </p>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-xl bg-slate-50 p-6 text-center">
+                <p className="font-medium text-slate-700">
+                  No comments yet
+                </p>
+                <p className="mt-1 text-sm text-slate-500">
+                  Be the first to comment on this task.
+                </p>
+              </div>
+            )}
+          </div>
         </section>
       </div>
 
