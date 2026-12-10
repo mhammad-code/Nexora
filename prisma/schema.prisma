@@ -30,6 +30,7 @@ model User {
 
   @@map("user")
   authoredComments Comment[] @relation("CommentAuthor")
+  taskActivities TaskActivity[] @relation("TaskActivityActor")
 }
 
 enum WorkspaceRole {
@@ -147,6 +148,7 @@ model Task {
 
   @@index([archivedAt])
   comments Comment[]
+  activities TaskActivity[]
 }
 
 model Session {
@@ -217,5 +219,22 @@ model Comment {
 
   @@index([taskId])
   @@index([authorId])
+  @@index([createdAt])
+}
+
+model TaskActivity {
+  id        String   @id @default(cuid())
+  taskId    String
+  actorId   String
+  field     String
+  oldValue  String?
+  newValue  String?
+  createdAt DateTime @default(now())
+
+  task  Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  actor User @relation("TaskActivityActor", fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([taskId])
+  @@index([actorId])
   @@index([createdAt])
 }

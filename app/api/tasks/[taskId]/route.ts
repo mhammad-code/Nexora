@@ -13,10 +13,17 @@ import {
   TaskStatus,
 } from "@/lib/generated/prisma/enums";
 
-// GET: Retrieve one active task with its parent and active subtasks
+type RouteContext = {
+  params: Promise<{ taskId: string }>;
+};
+
+// ============================================
+// GET: Retrieve one active task
+// ============================================
+
 export async function GET(
   request: Request,
-  { params }: { params: Promise<{ taskId: string }> }
+  { params }: RouteContext
 ) {
   try {
     const session = await auth.api.getSession({
@@ -145,10 +152,13 @@ export async function GET(
   }
 }
 
-// PATCH: Update an existing active task
+// ============================================
+// PATCH: Update task and record activity
+// ============================================
+
 export async function PATCH(
   request: Request,
-  { params }: { params: Promise<{ taskId: string }> }
+  { params }: RouteContext
 ) {
   try {
     // 1. Authenticate user
@@ -172,7 +182,7 @@ export async function PATCH(
       );
     }
 
-    // 2. Read request body
+    // 2. Parse request body
     let body: Record<string, unknown>;
 
     try {
@@ -197,7 +207,7 @@ export async function PATCH(
       );
     }
 
-    // 3. Allow only supported fields
+    // 3. Check supported fields
     const allowedFields = [
       "title",
       "description",
@@ -267,19 +277,24 @@ export async function PATCH(
       typeof description === "string" &&
       description.length > 5000
     ) {
-      errors.description = "Description cannot exceed 5000 characters.";
+      errors.description =
+        "Description cannot exceed 5000 characters.";
     }
 
     if (
       status !== undefined &&
-      !Object.values(TaskStatus).some((value) => value === status)
+      !Object.values(TaskStatus).some(
+        (value) => value === status
+      )
     ) {
       errors.status = "Invalid task status.";
     }
 
     if (
       priority !== undefined &&
-      !Object.values(TaskPriority).some((value) => value === priority)
+      !Object.values(TaskPriority).some(
+        (value) => value === priority
+      )
     ) {
       errors.priority = "Invalid task priority.";
     }
@@ -324,11 +339,18 @@ export async function PATCH(
       );
     }
 
-    // 5. Find existing task and project
+    // 5. Find existing task
     const existingTask = await prisma.task.findUnique({
-      where: { id: taskId },
+      where: {
+        id: taskId,
+      },
       select: {
         id: true,
+        title: true,
+        status: true,
+        priority: true,
+        dueDate: true,
+        assigneeId: true,
         archivedAt: true,
         project: {
           select: {
@@ -346,7 +368,7 @@ export async function PATCH(
       );
     }
 
-    // 6. Prevent updates to archived tasks
+    // 6. Prevent updating archived tasks
     if (existingTask.archivedAt) {
       return NextResponse.json(
         { message: "Archived tasks cannot be updated." },
@@ -372,12 +394,19 @@ export async function PATCH(
       );
     }
 
-    // 8. Verify assignee belongs to this project
-    if (typeof assigneeId === "string") {
+    // Normalize optional IDs
+    const normalizedAssigneeId =
+      typeof assigneeId === "string" ? assigneeId.trim() : null;
+
+    const normalizedParentId =
+      typeof parentId === "string" ? parentId.trim() : null;
+
+    // 8. Validate assignee membership
+    if (normalizedAssigneeId) {
       const membership = await prisma.projectMember.findUnique({
         where: {
           userId_projectId: {
-            userId: assigneeId,
+            userId: normalizedAssigneeId,
             projectId: existingTask.project.id,
           },
         },
@@ -396,9 +425,9 @@ export async function PATCH(
       }
     }
 
-    // 9. Validate parent task and prevent circular relationships
-    if (typeof parentId === "string") {
-      if (parentId === taskId) {
+    // 9. Validate parent relationship
+    if (normalizedParentId) {
+      if (normalizedParentId === taskId) {
         return NextResponse.json(
           {
             message: "A task cannot be its own parent.",
@@ -410,7 +439,7 @@ export async function PATCH(
         );
       }
 
-      let currentParentId: string | null = parentId;
+      let currentParentId: string | null = normalizedParentId;
       const visited = new Set<string>();
 
       while (currentParentId !== null) {
@@ -521,24 +550,116 @@ export async function PATCH(
         : {}),
       ...(assigneeId !== undefined
         ? {
-            assigneeId:
-              typeof assigneeId === "string" ? assigneeId : null,
+            assigneeId: normalizedAssigneeId,
           }
         : {}),
       ...(parentId !== undefined
         ? {
-            parentId:
-              typeof parentId === "string" ? parentId : null,
+            parentId: normalizedParentId,
           }
         : {}),
     };
 
-    // 11. Update task
-    const updatedTask = await prisma.task.update({
-      where: { id: taskId },
-      data,
-    });
+    // 11. Prepare activity records
+    const activities: {
+      taskId: string;
+      actorId: string;
+      field: string;
+      oldValue: string | null;
+      newValue: string | null;
+    }[] = [];
 
+    if (title !== undefined) {
+      const newTitle = (title as string).trim();
+
+      if (existingTask.title !== newTitle) {
+        activities.push({
+          taskId,
+          actorId: session.user.id,
+          field: "title",
+          oldValue: existingTask.title,
+          newValue: newTitle,
+        });
+      }
+    }
+
+    if (
+      status !== undefined &&
+      existingTask.status !== status
+    ) {
+      activities.push({
+        taskId,
+        actorId: session.user.id,
+        field: "status",
+        oldValue: existingTask.status,
+        newValue: status as string,
+      });
+    }
+
+    if (
+      priority !== undefined &&
+      existingTask.priority !== priority
+    ) {
+      activities.push({
+        taskId,
+        actorId: session.user.id,
+        field: "priority",
+        oldValue: existingTask.priority,
+        newValue: priority as string,
+      });
+    }
+
+    if (assigneeId !== undefined) {
+      if (existingTask.assigneeId !== normalizedAssigneeId) {
+        activities.push({
+          taskId,
+          actorId: session.user.id,
+          field: "assigneeId",
+          oldValue: existingTask.assigneeId,
+          newValue: normalizedAssigneeId,
+        });
+      }
+    }
+
+    if (dueDate !== undefined) {
+      const oldDueDate =
+        existingTask.dueDate?.toISOString() ?? null;
+
+      const newDueDate =
+        parsedDueDate?.toISOString() ?? null;
+
+      if (oldDueDate !== newDueDate) {
+        activities.push({
+          taskId,
+          actorId: session.user.id,
+          field: "dueDate",
+          oldValue: oldDueDate,
+          newValue: newDueDate,
+        });
+      }
+    }
+
+    // 12. Update task and activities atomically
+    const updatedTask = await prisma.$transaction(
+      async (tx) => {
+        const updated = await tx.task.update({
+          where: {
+            id: taskId,
+          },
+          data,
+        });
+
+        if (activities.length > 0) {
+          await tx.taskActivity.createMany({
+            data: activities,
+          });
+        }
+
+        return updated;
+      }
+    );
+
+    // 13. Return updated task
     return NextResponse.json(
       {
         message: "Task updated successfully.",
@@ -558,10 +679,13 @@ export async function PATCH(
   }
 }
 
+// ============================================
 // DELETE: Archive a task and all its subtasks
+// ============================================
+
 export async function DELETE(
   request: Request,
-  { params }: { params: Promise<{ taskId: string }> }
+  { params }: RouteContext
 ) {
   try {
     // 1. Authenticate user
