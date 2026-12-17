@@ -1,10 +1,23 @@
 
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import {
+  Fragment,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import SubtaskForm from "@/features/tasks/components/subtask-form";
+import {
+  formatMentionToken,
+  getActiveMentionMatch,
+  parseCommentSegments,
+  type ActiveMentionMatch,
+} from "@/lib/mentions";
 
 type RelatedTask = {
   id: string;
@@ -150,6 +163,34 @@ function formatActivityValue(
   return value;
 }
 
+function renderCommentContent(content: string, members: ProjectMember[]) {
+  const segments = parseCommentSegments(content);
+
+  if (segments.length === 0) {
+    return content;
+  }
+
+  return segments.map((segment, index) => {
+    if (segment.type === "text") {
+      return <Fragment key={`text-${index}`}>{segment.value}</Fragment>;
+    }
+
+    const matchedMember = members.find(
+      (member) => member.user.id === segment.userId
+    );
+    const displayName = matchedMember?.user.name || segment.displayName;
+
+    return (
+      <span
+        key={`mention-${segment.userId}-${index}`}
+        className="inline rounded bg-blue-100 px-1 py-0.5 font-medium text-blue-700"
+      >
+        @{displayName}
+      </span>
+    );
+  });
+}
+
 export default function TaskDetailPage({
   params,
 }: {
@@ -182,6 +223,11 @@ export default function TaskDetailPage({
   const [commentsLoading, setCommentsLoading] = useState(true);
   const [postingComment, setPostingComment] = useState(false);
   const [commentsError, setCommentsError] = useState("");
+  const commentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [mentionMatch, setMentionMatch] = useState<ActiveMentionMatch | null>(
+    null
+  );
+  const [activeMentionIndex, setActiveMentionIndex] = useState(0);
 
   // Edit and delete comment state
   const [editingCommentId, setEditingCommentId] = useState<string | null>(
@@ -298,13 +344,13 @@ export default function TaskDetailPage({
 
     let cancelled = false;
 
-    async function loadComments() {
+    async function loadComments(id: string) {
       setCommentsLoading(true);
       setCommentsError("");
 
       try {
         const response = await fetch(
-          `/api/tasks/${encodeURIComponent(currentTaskId)}/comments`
+          `/api/tasks/${encodeURIComponent(id)}/comments`
         );
 
         const data = await response.json();
@@ -331,7 +377,7 @@ export default function TaskDetailPage({
       }
     }
 
-    loadComments();
+    loadComments(currentTaskId);
 
     return () => {
       cancelled = true;
@@ -345,13 +391,13 @@ export default function TaskDetailPage({
 
     let cancelled = false;
 
-    async function loadActivities() {
+    async function loadActivities(id: string) {
       setActivitiesLoading(true);
       setActivitiesError("");
 
       try {
         const response = await fetch(
-          `/api/tasks/${encodeURIComponent(currentTaskId)}/activities`
+          `/api/tasks/${encodeURIComponent(id)}/activities`
         );
 
         const data = await response.json();
@@ -380,12 +426,114 @@ export default function TaskDetailPage({
       }
     }
 
-    loadActivities();
+    loadActivities(currentTaskId);
 
     return () => {
       cancelled = true;
     };
   }, [task?.id]);
+
+  const filteredMentionMembers = mentionMatch
+    ? members.filter((member) => {
+        const query = mentionMatch.query.trim().toLowerCase();
+        if (!query) return true;
+        return (
+          member.user.name.toLowerCase().includes(query) ||
+          member.user.email.toLowerCase().includes(query)
+        );
+      })
+    : [];
+
+  const showMentionDropdown =
+    mentionMatch !== null &&
+    (!mentionMatch.query.includes(" ") || filteredMentionMembers.length > 0);
+
+  const safeMentionIndex =
+    filteredMentionMembers.length > 0 &&
+    activeMentionIndex < filteredMentionMembers.length
+      ? activeMentionIndex
+      : 0;
+
+  function updateMentionState(value: string, caretIndex: number | null) {
+    if (caretIndex === null) {
+      setMentionMatch(null);
+      return;
+    }
+
+    const match = getActiveMentionMatch(value, caretIndex);
+    setMentionMatch(match);
+    setActiveMentionIndex(0);
+  }
+
+  function handleInsertMention(member: ProjectMember) {
+    if (!mentionMatch) return;
+
+    const token = `${formatMentionToken(member.user.name, member.user.id)} `;
+    const before = commentText.slice(0, mentionMatch.atIndex);
+    const after = commentText.slice(mentionMatch.caretIndex);
+    const nextText = `${before}${token}${after}`;
+
+    if (nextText.length > 5000) {
+      setCommentsError(
+        "Adding this mention exceeds the 5000-character comment limit."
+      );
+      setMentionMatch(null);
+      return;
+    }
+
+    const nextCaretPosition = before.length + token.length;
+    setCommentText(nextText);
+    setMentionMatch(null);
+    setActiveMentionIndex(0);
+    setCommentsError("");
+
+    requestAnimationFrame(() => {
+      const textarea = commentTextareaRef.current;
+      if (textarea) {
+        textarea.focus();
+        textarea.setSelectionRange(nextCaretPosition, nextCaretPosition);
+      }
+    });
+  }
+
+  function handleCommentKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (!showMentionDropdown) return;
+
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setMentionMatch(null);
+      return;
+    }
+
+    if (filteredMentionMembers.length === 0) return;
+
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setActiveMentionIndex(
+        (current) => (current + 1) % filteredMentionMembers.length
+      );
+      return;
+    }
+
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setActiveMentionIndex(
+        (current) =>
+          (current - 1 + filteredMentionMembers.length) %
+          filteredMentionMembers.length
+      );
+      return;
+    }
+
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      const selected =
+        filteredMentionMembers[safeMentionIndex] ?? filteredMentionMembers[0];
+      if (selected) {
+        handleInsertMention(selected);
+      }
+    }
+  }
 
   function startEditing() {
     if (!task) return;
@@ -530,6 +678,8 @@ export default function TaskDetailPage({
 
       setComments((current) => [...current, newComment]);
       setCommentText("");
+      setMentionMatch(null);
+      setActiveMentionIndex(0);
     } catch (err) {
       setCommentsError(
         err instanceof Error ? err.message : "Unable to post comment."
@@ -1085,15 +1235,110 @@ export default function TaskDetailPage({
               Write a comment
             </label>
 
-            <textarea
-              id="comment"
-              value={commentText}
-              onChange={(event) => setCommentText(event.target.value)}
-              placeholder="Share your thoughts about this task..."
-              rows={4}
-              maxLength={5000}
-              className="w-full resize-y rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
-            />
+            <div className="relative">
+              <textarea
+                ref={commentTextareaRef}
+                id="comment"
+                value={commentText}
+                onChange={(event) => {
+                  const nextValue = event.target.value;
+                  setCommentText(nextValue);
+                  updateMentionState(nextValue, event.target.selectionStart);
+                }}
+                onClick={(event) =>
+                  updateMentionState(
+                    event.currentTarget.value,
+                    event.currentTarget.selectionStart
+                  )
+                }
+                onKeyDown={handleCommentKeyDown}
+                onKeyUp={(event) => {
+                  if (
+                    event.key === "ArrowLeft" ||
+                    event.key === "ArrowRight" ||
+                    event.key === "Home" ||
+                    event.key === "End"
+                  ) {
+                    updateMentionState(
+                      event.currentTarget.value,
+                      event.currentTarget.selectionStart
+                    );
+                  }
+                }}
+                onBlur={() => setMentionMatch(null)}
+                placeholder="Share your thoughts about this task... Type @ to mention a project member"
+                rows={4}
+                maxLength={5000}
+                aria-controls={
+                  showMentionDropdown ? "comment-mention-listbox" : undefined
+                }
+                aria-activedescendant={
+                  showMentionDropdown && filteredMentionMembers[safeMentionIndex]
+                    ? `mention-option-${filteredMentionMembers[safeMentionIndex].user.id}`
+                    : undefined
+                }
+                className="w-full resize-y rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
+              />
+
+              {showMentionDropdown && (
+                <div
+                  id="comment-mention-listbox"
+                  role="listbox"
+                  aria-label="Project members"
+                  className="absolute left-0 right-0 z-30 mt-1 max-h-56 overflow-y-auto rounded-xl border border-slate-200 bg-white py-1.5 shadow-lg sm:max-w-md"
+                >
+                  {membersLoading ? (
+                    <p className="px-3 py-2 text-xs text-slate-500">
+                      Loading project members...
+                    </p>
+                  ) : membersError ? (
+                    <p className="px-3 py-2 text-xs text-red-600">
+                      {membersError}
+                    </p>
+                  ) : filteredMentionMembers.length === 0 ? (
+                    <p className="px-3 py-2 text-xs text-slate-500">
+                      No matching project members
+                    </p>
+                  ) : (
+                    filteredMentionMembers.map((member, index) => {
+                      const isActive = index === safeMentionIndex;
+
+                      return (
+                        <button
+                          key={member.user.id}
+                          id={`mention-option-${member.user.id}`}
+                          type="button"
+                          role="option"
+                          aria-selected={isActive}
+                          onMouseDown={(event) => {
+                            event.preventDefault();
+                            handleInsertMention(member);
+                          }}
+                          className={`flex w-full items-center gap-3 px-3 py-2 text-left transition ${
+                            isActive
+                              ? "bg-blue-50 text-blue-900"
+                              : "text-slate-700 hover:bg-slate-50"
+                          }`}
+                        >
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-100 text-xs font-bold text-blue-700">
+                            {member.user.name?.charAt(0).toUpperCase() || "U"}
+                          </span>
+
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-semibold">
+                              {member.user.name}
+                            </span>
+                            <span className="block truncate text-xs text-slate-500">
+                              {member.user.email}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
 
             <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs text-slate-400">
@@ -1234,7 +1479,7 @@ export default function TaskDetailPage({
                         </form>
                       ) : (
                         <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-slate-600">
-                          {comment.content}
+                          {renderCommentContent(comment.content, members)}
                         </p>
                       )}
                     </div>

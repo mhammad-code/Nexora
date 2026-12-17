@@ -13,6 +13,7 @@ import {
   buildTaskNotificationRecipients,
   formatTaskLabel,
 } from "@/lib/notifications";
+import { extractMentionedUserIds } from "@/lib/mentions";
 
 type RouteContext = {
   params: Promise<{ taskId: string }>;
@@ -257,17 +258,57 @@ export async function POST(
     }
 
     // 7. Determine notification recipients (task creator + assignee, excluding actor)
-    const recipients = await buildTaskNotificationRecipients({
+    const commentRecipients = await buildTaskNotificationRecipients({
       actorId: session.user.id,
       candidateIds: [task.createdById, task.assigneeId],
       projectId: task.project.id,
       workspaceId: task.project.workspaceId,
     });
 
+    // 8. Parse and validate mentioned project members (excluding actor)
+    const parsedMentionIds = extractMentionedUserIds(normalizedContent).filter(
+      (userId) => userId !== session.user.id
+    );
+
+    let mentionRecipients: string[] = [];
+    if (parsedMentionIds.length > 0) {
+      const validProjectMembers = await prisma.projectMember.findMany({
+        where: {
+          projectId: task.project.id,
+          userId: { in: parsedMentionIds },
+        },
+        select: {
+          userId: true,
+        },
+      });
+
+      mentionRecipients = await buildTaskNotificationRecipients({
+        actorId: session.user.id,
+        candidateIds: validProjectMembers.map((member) => member.userId),
+        projectId: task.project.id,
+        workspaceId: task.project.workspaceId,
+      });
+    }
+
     const actorName = session.user.name || "A teammate";
     const taskLabel = formatTaskLabel(task.key, task.title);
 
-    // 8. Create comment and notifications atomically
+    const notifications = [
+      ...commentRecipients.map((recipientId) => ({
+        recipientId,
+        taskId: task.id,
+        type: NotificationType.TASK_COMMENT_ADDED,
+        message: `${actorName} commented on ${taskLabel}.`,
+      })),
+      ...mentionRecipients.map((recipientId) => ({
+        recipientId,
+        taskId: task.id,
+        type: NotificationType.TASK_MENTIONED,
+        message: `${actorName} mentioned you in a comment on ${taskLabel}.`,
+      })),
+    ];
+
+    // 9. Create comment and notifications atomically
     const comment = await prisma.$transaction(async (tx) => {
       const createdComment = await tx.comment.create({
         data: {
@@ -286,14 +327,9 @@ export async function POST(
         },
       });
 
-      if (recipients.length > 0) {
+      if (notifications.length > 0) {
         await tx.notification.createMany({
-          data: recipients.map((recipientId) => ({
-            recipientId,
-            taskId: task.id,
-            type: NotificationType.TASK_COMMENT_ADDED,
-            message: `${actorName} commented on ${taskLabel}.`,
-          })),
+          data: notifications,
         });
       }
 
