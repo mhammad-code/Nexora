@@ -11,6 +11,8 @@ import {
   TaskStatus,
 } from "@/lib/generated/prisma/enums";
 
+import DashboardTaskTable from "@/components/dashboard-task-table";
+
 export const instant = false;
 
 export default async function DashboardPage() {
@@ -72,12 +74,14 @@ export default async function DashboardPage() {
     },
   });
 
+  const projectIds = projects.map((project) => project.id);
+
   // 4. Get task statistics for accessible projects
   const projectTaskGroups = await prisma.task.groupBy({
     by: ["projectId", "status"],
     where: {
       projectId: {
-        in: projects.map((project) => project.id),
+        in: projectIds,
       },
       archivedAt: null,
     },
@@ -116,7 +120,7 @@ export default async function DashboardPage() {
       assigneeId: session.user.id,
       archivedAt: null,
       projectId: {
-        in: projects.map((project) => project.id),
+        in: projectIds,
       },
     },
     select: {
@@ -139,7 +143,41 @@ export default async function DashboardPage() {
     },
   });
 
-  // 7. Calculate date boundaries using UTC
+  // 7. Get all active tasks from accessible projects
+  const dashboardTasks = await prisma.task.findMany({
+    where: {
+      archivedAt: null,
+      projectId: {
+        in: projectIds,
+      },
+    },
+    select: {
+      id: true,
+      projectId: true,
+      key: true,
+      title: true,
+      status: true,
+      priority: true,
+      dueDate: true,
+      assignee: {
+        select: {
+          name: true,
+          email: true,
+        },
+      },
+      project: {
+        select: {
+          name: true,
+          key: true,
+        },
+      },
+    },
+    orderBy: {
+      createdAt: "desc",
+    },
+  });
+
+  // 8. Calculate date boundaries using UTC
   const now = new Date();
 
   const todayStart = new Date(
@@ -153,7 +191,7 @@ export default async function DashboardPage() {
   const tomorrowStart = new Date(todayStart);
   tomorrowStart.setUTCDate(tomorrowStart.getUTCDate() + 1);
 
-  // 8. Filter overdue and upcoming tasks
+  // 9. Filter overdue and upcoming tasks
   const overdueTasks = tasks.filter(
     (task) =>
       task.dueDate !== null &&
@@ -168,7 +206,7 @@ export default async function DashboardPage() {
       task.status !== TaskStatus.DONE
   );
 
-  // 9. Reusable task list
+  // 10. Reusable task list
   const renderTasks = (taskList: typeof tasks) => {
     if (taskList.length === 0) {
       return (
@@ -214,7 +252,7 @@ export default async function DashboardPage() {
     );
   };
 
-  // 10. Dashboard UI
+  // 11. Dashboard UI
   return (
     <main className="min-h-screen bg-slate-950 p-8 text-white">
       <div className="mx-auto max-w-5xl">
@@ -284,45 +322,35 @@ export default async function DashboardPage() {
 
                   <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-5">
                     <div className="rounded-lg bg-slate-700 p-3">
-                      <p className="text-sm text-slate-300">
-                        Total
-                      </p>
+                      <p className="text-sm text-slate-300">Total</p>
                       <p className="mt-1 text-2xl font-bold">
                         {project.totalTasks}
                       </p>
                     </div>
 
                     <div className="rounded-lg bg-slate-700 p-3">
-                      <p className="text-sm text-slate-300">
-                        To Do
-                      </p>
+                      <p className="text-sm text-slate-300">To Do</p>
                       <p className="mt-1 text-2xl font-bold">
                         {project.todoTasks}
                       </p>
                     </div>
 
                     <div className="rounded-lg bg-slate-700 p-3">
-                      <p className="text-sm text-slate-300">
-                        In Progress
-                      </p>
+                      <p className="text-sm text-slate-300">In Progress</p>
                       <p className="mt-1 text-2xl font-bold">
                         {project.inProgressTasks}
                       </p>
                     </div>
 
                     <div className="rounded-lg bg-slate-700 p-3">
-                      <p className="text-sm text-slate-300">
-                        In Review
-                      </p>
+                      <p className="text-sm text-slate-300">In Review</p>
                       <p className="mt-1 text-2xl font-bold">
                         {project.inReviewTasks}
                       </p>
                     </div>
 
                     <div className="rounded-lg bg-slate-700 p-3">
-                      <p className="text-sm text-slate-300">
-                        Completed
-                      </p>
+                      <p className="text-sm text-slate-300">Completed</p>
                       <p className="mt-1 text-2xl font-bold">
                         {project.completedTasks}
                       </p>
@@ -333,6 +361,14 @@ export default async function DashboardPage() {
             </div>
           )}
         </section>
+
+        {/* PF-603: Sortable Task Table */}
+        <DashboardTaskTable
+          tasks={dashboardTasks.map((task) => ({
+            ...task,
+            dueDate: task.dueDate?.toISOString() ?? null,
+          }))}
+        />
 
         {/* Assigned Tasks */}
         <section className="mt-6 rounded-xl bg-slate-900 p-6">
