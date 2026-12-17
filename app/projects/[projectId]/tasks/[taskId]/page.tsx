@@ -6,12 +6,20 @@ import {
   useEffect,
   useRef,
   useState,
+  type ChangeEvent,
   type FormEvent,
   type KeyboardEvent,
 } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import SubtaskForm from "@/features/tasks/components/subtask-form";
+import {
+  ALLOWED_ATTACHMENT_ACCEPT,
+  ALLOWED_ATTACHMENT_EXTENSIONS,
+  MAX_ATTACHMENT_SIZE_BYTES,
+  formatFileSize,
+  getFileExtension,
+} from "@/lib/attachments";
 import {
   formatMentionToken,
   getActiveMentionMatch,
@@ -62,6 +70,21 @@ type Activity = {
     name: string;
     image: string | null;
   };
+};
+
+type Attachment = {
+  id: string;
+  taskId: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: string;
+  uploadedBy: {
+    id: string;
+    name: string;
+    image: string | null;
+  };
+  canDelete: boolean;
 };
 
 type ProjectMember = {
@@ -243,6 +266,17 @@ export default function TaskDetailPage({
   const [activities, setActivities] = useState<Activity[]>([]);
   const [activitiesLoading, setActivitiesLoading] = useState(true);
   const [activitiesError, setActivitiesError] = useState("");
+
+  // Attachments state
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachmentsLoading, setAttachmentsLoading] = useState(true);
+  const [attachmentsError, setAttachmentsError] = useState("");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [deletingAttachmentId, setDeletingAttachmentId] = useState<
+    string | null
+  >(null);
+  const attachmentInputRef = useRef<HTMLInputElement | null>(null);
 
   // Load task
   useEffect(() => {
@@ -427,6 +461,53 @@ export default function TaskDetailPage({
     }
 
     loadActivities(currentTaskId);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [task?.id]);
+
+  // Load task attachments
+  useEffect(() => {
+    const currentTaskId = task?.id;
+    if (!currentTaskId) return;
+
+    let cancelled = false;
+
+    async function loadAttachments(id: string) {
+      setAttachmentsLoading(true);
+      setAttachmentsError("");
+
+      try {
+        const response = await fetch(
+          `/api/tasks/${encodeURIComponent(id)}/attachments`
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(data.message || "Unable to load attachments.");
+        }
+
+        if (!cancelled) {
+          setAttachments(data.attachments ?? []);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setAttachmentsError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load attachments."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setAttachmentsLoading(false);
+        }
+      }
+    }
+
+    loadAttachments(currentTaskId);
 
     return () => {
       cancelled = true;
@@ -815,6 +896,125 @@ export default function TaskDetailPage({
     }
   }
 
+  function handleAttachmentFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0] ?? null;
+    setAttachmentsError("");
+
+    if (!file) {
+      setSelectedFile(null);
+      return;
+    }
+
+    const extension = getFileExtension(file.name);
+    if (!ALLOWED_ATTACHMENT_EXTENSIONS.includes(extension)) {
+      setAttachmentsError(
+        "Unsupported file type. Allowed: PNG, JPG, WEBP, PDF, TXT, CSV, DOCX, XLSX."
+      );
+      setSelectedFile(null);
+      event.target.value = "";
+      return;
+    }
+
+    if (file.size === 0) {
+      setAttachmentsError("Selected file is empty.");
+      setSelectedFile(null);
+      event.target.value = "";
+      return;
+    }
+
+    if (file.size > MAX_ATTACHMENT_SIZE_BYTES) {
+      setAttachmentsError("File exceeds the 10 MB maximum size limit.");
+      setSelectedFile(null);
+      event.target.value = "";
+      return;
+    }
+
+    setSelectedFile(file);
+  }
+
+  async function handleUploadAttachment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (!task || !selectedFile || uploadingAttachment) return;
+
+    setUploadingAttachment(true);
+    setAttachmentsError("");
+
+    try {
+      const formData = new FormData();
+      formData.append("file", selectedFile);
+
+      const response = await fetch(
+        `/api/tasks/${encodeURIComponent(task.id)}/attachments`,
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || "Unable to upload attachment.");
+      }
+
+      if (!data.attachment) {
+        throw new Error("The server did not return the uploaded attachment.");
+      }
+
+      setAttachments((current) => [data.attachment, ...current]);
+      setSelectedFile(null);
+
+      if (attachmentInputRef.current) {
+        attachmentInputRef.current.value = "";
+      }
+    } catch (err) {
+      setAttachmentsError(
+        err instanceof Error ? err.message : "Unable to upload attachment."
+      );
+    } finally {
+      setUploadingAttachment(false);
+    }
+  }
+
+  async function handleDeleteAttachment(attachmentId: string) {
+    if (!task || deletingAttachmentId) return;
+
+    const confirmed = window.confirm(
+      "Are you sure you want to delete this attachment? This action cannot be undone."
+    );
+
+    if (!confirmed) return;
+
+    setDeletingAttachmentId(attachmentId);
+    setAttachmentsError("");
+
+    try {
+      const response = await fetch(
+        `/api/tasks/${encodeURIComponent(task.id)}/attachments/${encodeURIComponent(attachmentId)}`,
+        {
+          method: "DELETE",
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || "Unable to delete attachment.");
+      }
+
+      setAttachments((current) =>
+        current.filter((item) => item.id !== attachmentId)
+      );
+    } catch (err) {
+      setAttachmentsError(
+        err instanceof Error ? err.message : "Unable to delete attachment."
+      );
+    } finally {
+      setDeletingAttachmentId(null);
+    }
+  }
+
   // Archive task
   async function handleArchive() {
     if (!task || archiving) return;
@@ -1109,6 +1309,132 @@ export default function TaskDetailPage({
               No subtasks have been created yet.
             </p>
           )}
+        </section>
+
+        {/* Attachments */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="font-semibold text-slate-900">
+                Attachments
+              </h2>
+              <p className="mt-1 text-sm text-slate-500">
+                Upload and share files securely with project members.
+              </p>
+            </div>
+
+            <span className="rounded-full bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-700">
+              {attachments.length}
+            </span>
+          </div>
+
+          <form
+            onSubmit={handleUploadAttachment}
+            className="mt-6 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4"
+          >
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 flex-1">
+                <label
+                  htmlFor="task-attachment-input"
+                  className="block text-sm font-semibold text-slate-700"
+                >
+                  Add attachment
+                </label>
+
+                <input
+                  ref={attachmentInputRef}
+                  id="task-attachment-input"
+                  type="file"
+                  accept={ALLOWED_ATTACHMENT_ACCEPT}
+                  onChange={handleAttachmentFileChange}
+                  disabled={uploadingAttachment}
+                  className="mt-2 block w-full text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-blue-50 file:px-3 file:py-2 file:text-xs file:font-semibold file:text-blue-700 hover:file:bg-blue-100 disabled:opacity-50"
+                />
+
+                <p className="mt-2 text-xs text-slate-400">
+                  Max 10 MB · Allowed: PNG, JPG, WEBP, PDF, TXT, CSV, DOCX, XLSX
+                  {selectedFile
+                    ? ` · Selected: ${selectedFile.name} (${formatFileSize(selectedFile.size)})`
+                    : ""}
+                </p>
+              </div>
+
+              <button
+                type="submit"
+                disabled={!selectedFile || uploadingAttachment}
+                className="shrink-0 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {uploadingAttachment ? "Uploading..." : "Upload File"}
+              </button>
+            </div>
+          </form>
+
+          {attachmentsError && (
+            <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+              {attachmentsError}
+            </div>
+          )}
+
+          <div className="mt-6 border-t border-slate-100 pt-5">
+            {attachmentsLoading ? (
+              <p className="py-5 text-center text-sm text-slate-500">
+                Loading attachments...
+              </p>
+            ) : attachments.length > 0 ? (
+              <div className="space-y-3">
+                {attachments.map((attachment) => (
+                  <div
+                    key={attachment.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 p-4"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold text-slate-900">
+                        {attachment.originalName}
+                      </p>
+
+                      <p className="mt-1 text-xs text-slate-500">
+                        {formatFileSize(attachment.sizeBytes)} · Uploaded by{" "}
+                        {attachment.uploadedBy.name} ·{" "}
+                        {new Date(attachment.createdAt).toLocaleString()}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <a
+                        href={`/api/tasks/${encodeURIComponent(task.id)}/attachments/${encodeURIComponent(attachment.id)}`}
+                        download={attachment.originalName}
+                        className="rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-600 transition hover:bg-blue-50"
+                      >
+                        Download
+                      </a>
+
+                      {attachment.canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAttachment(attachment.id)}
+                          disabled={deletingAttachmentId !== null}
+                          className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50 disabled:opacity-50"
+                        >
+                          {deletingAttachmentId === attachment.id
+                            ? "Deleting..."
+                            : "Delete"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-xl bg-slate-50 p-6 text-center">
+                <p className="font-medium text-slate-700">
+                  No attachments yet
+                </p>
+                <p className="mt-1 text-sm text-slate-500">
+                  Upload files relevant to this task above.
+                </p>
+              </div>
+            )}
+          </div>
         </section>
 
         {/* Activity Timeline */}

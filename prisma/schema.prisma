@@ -30,6 +30,7 @@ model User {
   authoredComments     Comment[]         @relation("CommentAuthor")
   taskActivities       TaskActivity[]    @relation("TaskActivityActor")
   notifications        Notification[]    @relation("NotificationRecipient")
+  uploadedAttachments  Attachment[]      @relation("AttachmentUploader")
 
   @@map("user")
 }
@@ -141,6 +142,7 @@ model Task {
   comments      Comment[]
   activities    TaskActivity[]
   notifications Notification[]
+  attachments   Attachment[]
 
   @@unique([projectId, key])
   @@index([projectId])
@@ -259,4 +261,22 @@ model Notification {
 
   @@index([recipientId, isRead])
   @@index([taskId])
+}
+
+model Attachment {
+  id           String   @id @default(cuid())
+  taskId       String
+  uploadedById String
+  originalName String
+  storageKey   String   @unique
+  mimeType     String
+  sizeBytes    Int
+  createdAt    DateTime @default(now())
+
+  task       Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  uploadedBy User @relation("AttachmentUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+
+  @@index([taskId])
+  @@index([uploadedById])
+  @@index([createdAt])
 }
