@@ -234,7 +234,7 @@ export default async function DashboardPage() {
             className="rounded-lg bg-slate-800 p-4"
           >
             <Link
-              href={`/projects/${task.projectId}/tasks/${task.id}`}
+              href={`/projects/${encodeURIComponent(task.projectId)}/tasks/${encodeURIComponent(task.id)}`}
               className="font-semibold text-blue-400 hover:underline"
             >
               {task.key} - {task.title}
@@ -285,7 +285,7 @@ export default async function DashboardPage() {
           </p>
         </section>
 
-        {/* Accessible Projects */}
+        {/* Accessible Projects with Kanban Navigation */}
         <section className="mt-6 rounded-xl bg-slate-900 p-6">
           <h2 className="text-xl font-semibold">
             Accessible Projects ({projects.length})
@@ -300,9 +300,20 @@ export default async function DashboardPage() {
               {projects.map((project) => (
                 <li
                   key={project.id}
-                  className="rounded-lg bg-slate-800 p-4"
+                  className="flex flex-col justify-between gap-4 rounded-lg bg-slate-800 p-4 sm:flex-row sm:items-center"
                 >
-                  {project.key} - {project.name}
+                  <div>
+                    <p className="font-semibold">
+                      {project.key} - {project.name}
+                    </p>
+                  </div>
+
+                  <Link
+                    href={`/projects/${encodeURIComponent(project.id)}/tasks/list`}
+                    className="w-fit rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-500"
+                  >
+                    Open Kanban Board →
+                  </Link>
                 </li>
               ))}
             </ul>
@@ -418,6 +429,7 @@ export default async function DashboardPage() {
           <h2 className="text-xl font-semibold">
             My Assigned Tasks ({tasks.length})
           </h2>
+
           {renderTasks(tasks)}
         </section>
 
@@ -426,6 +438,7 @@ export default async function DashboardPage() {
           <h2 className="text-xl font-semibold text-red-400">
             Overdue Tasks ({overdueTasks.length})
           </h2>
+
           {renderTasks(overdueTasks)}
         </section>
 
@@ -434,6 +447,7 @@ export default async function DashboardPage() {
           <h2 className="text-xl font-semibold text-blue-400">
             Upcoming Tasks ({upcomingTasks.length})
           </h2>
+
           {renderTasks(upcomingTasks)}
         </section>
       </div>
