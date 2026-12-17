@@ -538,12 +538,21 @@ export default function TaskList({ projectId }: TaskListProps) {
             </p>
           </div>
 
-          <Link
-            href={`/projects/${encodeURIComponent(projectId)}/tasks`}
-            className="w-fit rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold transition hover:bg-blue-500"
-          >
-            + Create Task
-          </Link>
+          <div className="flex flex-wrap gap-3">
+            <Link
+              href={`/projects/${encodeURIComponent(projectId)}/tasks/calendar`}
+              className="w-fit rounded-xl border border-slate-700 px-5 py-3 text-sm font-semibold transition hover:border-blue-500 hover:bg-slate-800"
+            >
+              Calendar View
+            </Link>
+
+            <Link
+              href={`/projects/${encodeURIComponent(projectId)}/tasks`}
+              className="w-fit rounded-xl bg-blue-600 px-5 py-3 text-sm font-semibold transition hover:bg-blue-500"
+            >
+              + Create Task
+            </Link>
+          </div>
         </div>
 
         {/* Error */}
