@@ -6,7 +6,8 @@ import { usePathname, useRouter } from "next/navigation";
 type NotificationType =
   | "TASK_ASSIGNED"
   | "TASK_STATUS_CHANGED"
-  | "TASK_COMMENT_ADDED";
+  | "TASK_COMMENT_ADDED"
+  | "TASK_MENTIONED";
 
 type NotificationItem = {
   id: string;
@@ -48,6 +49,11 @@ function formatNotificationType(type: NotificationType): {
       return {
         label: "Comment",
         className: "bg-blue-50 text-blue-700 border-blue-200",
+      };
+    case "TASK_MENTIONED":
+      return {
+        label: "Mentioned",
+        className: "bg-purple-50 text-purple-700 border-purple-200",
       };
   }
 }
