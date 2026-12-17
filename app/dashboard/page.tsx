@@ -90,7 +90,7 @@ export default async function DashboardPage() {
     },
   });
 
-  // 5. Calculate statistics for every project
+  // 5. Calculate project statistics and completion percentage
   const projectStats = projects.map((project) => {
     const projectTasks = projectTaskGroups.filter(
       (group) => group.projectId === project.id
@@ -101,16 +101,26 @@ export default async function DashboardPage() {
         (group) => group.status === status
       )?._count._all ?? 0;
 
+    const totalTasks = projectTasks.reduce(
+      (total, group) => total + group._count._all,
+      0
+    );
+
+    const completedTasks = getCount(TaskStatus.DONE);
+
+    const completionPercentage =
+      totalTasks === 0
+        ? 0
+        : Math.round((completedTasks / totalTasks) * 100);
+
     return {
       ...project,
-      totalTasks: projectTasks.reduce(
-        (total, group) => total + group._count._all,
-        0
-      ),
+      totalTasks,
       todoTasks: getCount(TaskStatus.TODO),
       inProgressTasks: getCount(TaskStatus.IN_PROGRESS),
       inReviewTasks: getCount(TaskStatus.IN_REVIEW),
-      completedTasks: getCount(TaskStatus.DONE),
+      completedTasks,
+      completionPercentage,
     };
   });
 
@@ -355,6 +365,39 @@ export default async function DashboardPage() {
                         {project.completedTasks}
                       </p>
                     </div>
+                  </div>
+
+                  {/* PF-604: Completion Progress */}
+                  <div className="mt-6">
+                    <div className="flex items-center justify-between">
+                      <h4 className="font-semibold">
+                        Project Completion
+                      </h4>
+
+                      <span className="text-lg font-bold text-blue-400">
+                        {project.completionPercentage}%
+                      </span>
+                    </div>
+
+                    <div
+                      className="mt-3 h-3 w-full overflow-hidden rounded-full bg-slate-700"
+                      role="progressbar"
+                      aria-label={`${project.name} completion`}
+                      aria-valuenow={project.completionPercentage}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                    >
+                      <div
+                        className="h-full rounded-full bg-blue-500 transition-all duration-500"
+                        style={{
+                          width: `${project.completionPercentage}%`,
+                        }}
+                      />
+                    </div>
+
+                    <p className="mt-2 text-sm text-slate-400">
+                      {project.completedTasks} of {project.totalTasks} tasks completed
+                    </p>
                   </div>
                 </div>
               ))}
