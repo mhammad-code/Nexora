@@ -72,7 +72,45 @@ export default async function DashboardPage() {
     },
   });
 
-  // 4. Get tasks assigned to the logged-in user
+  // 4. Get task statistics for accessible projects
+  const projectTaskGroups = await prisma.task.groupBy({
+    by: ["projectId", "status"],
+    where: {
+      projectId: {
+        in: projects.map((project) => project.id),
+      },
+      archivedAt: null,
+    },
+    _count: {
+      _all: true,
+    },
+  });
+
+  // 5. Calculate statistics for every project
+  const projectStats = projects.map((project) => {
+    const projectTasks = projectTaskGroups.filter(
+      (group) => group.projectId === project.id
+    );
+
+    const getCount = (status: TaskStatus) =>
+      projectTasks.find(
+        (group) => group.status === status
+      )?._count._all ?? 0;
+
+    return {
+      ...project,
+      totalTasks: projectTasks.reduce(
+        (total, group) => total + group._count._all,
+        0
+      ),
+      todoTasks: getCount(TaskStatus.TODO),
+      inProgressTasks: getCount(TaskStatus.IN_PROGRESS),
+      inReviewTasks: getCount(TaskStatus.IN_REVIEW),
+      completedTasks: getCount(TaskStatus.DONE),
+    };
+  });
+
+  // 6. Get tasks assigned to the logged-in user
   const tasks = await prisma.task.findMany({
     where: {
       assigneeId: session.user.id,
@@ -101,7 +139,7 @@ export default async function DashboardPage() {
     },
   });
 
-  // 5. Calculate date boundaries using UTC
+  // 7. Calculate date boundaries using UTC
   const now = new Date();
 
   const todayStart = new Date(
@@ -115,7 +153,7 @@ export default async function DashboardPage() {
   const tomorrowStart = new Date(todayStart);
   tomorrowStart.setUTCDate(tomorrowStart.getUTCDate() + 1);
 
-  // 6. Filter overdue and upcoming tasks
+  // 8. Filter overdue and upcoming tasks
   const overdueTasks = tasks.filter(
     (task) =>
       task.dueDate !== null &&
@@ -130,7 +168,7 @@ export default async function DashboardPage() {
       task.status !== TaskStatus.DONE
   );
 
-  // 7. Reusable task list
+  // 9. Reusable task list
   const renderTasks = (taskList: typeof tasks) => {
     if (taskList.length === 0) {
       return (
@@ -176,7 +214,7 @@ export default async function DashboardPage() {
     );
   };
 
-  // 8. Dashboard UI
+  // 10. Dashboard UI
   return (
     <main className="min-h-screen bg-slate-950 p-8 text-white">
       <div className="mx-auto max-w-5xl">
@@ -223,12 +261,84 @@ export default async function DashboardPage() {
           )}
         </section>
 
+        {/* Project Statistics */}
+        <section className="mt-6 rounded-xl bg-slate-900 p-6">
+          <h2 className="text-xl font-semibold">
+            Project Statistics
+          </h2>
+
+          {projectStats.length === 0 ? (
+            <p className="mt-3 text-slate-400">
+              No project statistics available.
+            </p>
+          ) : (
+            <div className="mt-4 space-y-4">
+              {projectStats.map((project) => (
+                <div
+                  key={project.id}
+                  className="rounded-lg bg-slate-800 p-5"
+                >
+                  <h3 className="text-lg font-semibold">
+                    {project.key} - {project.name}
+                  </h3>
+
+                  <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-5">
+                    <div className="rounded-lg bg-slate-700 p-3">
+                      <p className="text-sm text-slate-300">
+                        Total
+                      </p>
+                      <p className="mt-1 text-2xl font-bold">
+                        {project.totalTasks}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg bg-slate-700 p-3">
+                      <p className="text-sm text-slate-300">
+                        To Do
+                      </p>
+                      <p className="mt-1 text-2xl font-bold">
+                        {project.todoTasks}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg bg-slate-700 p-3">
+                      <p className="text-sm text-slate-300">
+                        In Progress
+                      </p>
+                      <p className="mt-1 text-2xl font-bold">
+                        {project.inProgressTasks}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg bg-slate-700 p-3">
+                      <p className="text-sm text-slate-300">
+                        In Review
+                      </p>
+                      <p className="mt-1 text-2xl font-bold">
+                        {project.inReviewTasks}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg bg-slate-700 p-3">
+                      <p className="text-sm text-slate-300">
+                        Completed
+                      </p>
+                      <p className="mt-1 text-2xl font-bold">
+                        {project.completedTasks}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
         {/* Assigned Tasks */}
         <section className="mt-6 rounded-xl bg-slate-900 p-6">
           <h2 className="text-xl font-semibold">
             My Assigned Tasks ({tasks.length})
           </h2>
-
           {renderTasks(tasks)}
         </section>
 
@@ -237,7 +347,6 @@ export default async function DashboardPage() {
           <h2 className="text-xl font-semibold text-red-400">
             Overdue Tasks ({overdueTasks.length})
           </h2>
-
           {renderTasks(overdueTasks)}
         </section>
 
@@ -246,7 +355,6 @@ export default async function DashboardPage() {
           <h2 className="text-xl font-semibold text-blue-400">
             Upcoming Tasks ({upcomingTasks.length})
           </h2>
-
           {renderTasks(upcomingTasks)}
         </section>
       </div>
